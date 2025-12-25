@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Merry Christmas - Interactive AI Experience</title>
+    <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@700&display=swap" rel="stylesheet">
+    <style>
+        :root { --gold: #d4af37; --cream: #fceea7; }
+        body { margin: 0; background: #000; color: white; font-family: 'Times New Roman', serif; overflow: hidden; user-select: none; }
+        canvas { display: block; }
+
+        /* Loader & Start Overlay */
+        #loader {
+            position: fixed; inset: 0; background: #000;
+            display: flex; flex-direction: column; align-items: center; justify-content: center;
+            z-index: 1000; transition: opacity 1s ease;
+        }
+        .spinner {
+            width: 40px; height: 40px; border: 2px solid rgba(212, 175, 55, 0.2);
+            border-top: 1px solid var(--gold); border-radius: 50%; animation: spin 1s linear infinite;
+        }
+        #loader p { margin-top: 20px; letter-spacing: 4px; font-size: 12px; color: var(--gold); text-transform: uppercase; }
+        #start-btn {
+            display: none; margin-top: 20px; background: rgba(212, 175, 55, 0.1);
+            border: 1px solid var(--gold); color: var(--gold); padding: 15px 40px;
+            font-family: 'Cinzel', serif; cursor: pointer; transition: 0.3s;
+        }
+        #start-btn:hover { background: var(--gold); color: #000; }
+
+        /* UI */
+        .ui-container { position: fixed; inset: 0; pointer-events: none; z-index: 100; transition: opacity 0.5s; }
+        .ui-hidden { opacity: 0; }
+        h1 {
+            position: absolute; top: 5%; width: 100%; text-align: center; font-family: 'Cinzel', serif;
+            font-size: 56px; margin: 0; background: linear-gradient(to bottom, #fff, var(--gold));
+            -webkit-background-clip: text; -webkit-text-fill-color: transparent;
+            filter: drop-shadow(0 0 15px rgba(212, 175, 55, 0.5));
+        }
+        .upload-wrapper { position: absolute; bottom: 8%; left: 50%; transform: translateX(-50%); pointer-events: auto; text-align: center; }
+        .btn-upload {
+            background: rgba(255, 255, 255, 0.05); backdrop-filter: blur(10px);
+            border: 1px solid var(--gold); color: var(--gold); padding: 12px 30px;
+            font-family: 'Cinzel', serif; cursor: pointer; transition: 0.3s;
+        }
+        .hint { margin-top: 15px; font-size: 10px; color: var(--cream); opacity: 0.6; }
+
+        #video-container { position: fixed; bottom: 10px; right: 10px; width: 160px; height: 120px; opacity: 0; pointer-events: none; }
+        video { transform: scaleX(-1); }
+        @keyframes spin { 100% { transform: rotate(360deg); } }
+    </style>
+</head>
+<body>
+
+    <div id="loader">
+        <div class="spinner" id="spinner"></div>
+        <p id="loader-status">Initializing Holiday Magic</p>
+        <button id="start-btn">ENTER EXPERIENCE</button>
+    </div>
+
+    <div class="ui-container" id="ui">
+        <h1>Merry Christmas</h1>
+        <div class="upload-wrapper">
+            <button class="btn-upload" onclick="document.getElementById('file-input').click()">ADD MEMORIES</button>
+            <div class="hint">Fist: Tree | Open: Scatter | Pinch: Focus | 'H': Hide UI</div>
+            <input type="file" id="file-input" hidden accept="image/*">
+        </div>
+    </div>
+
+    <div id="video-container"><video id="webcam" autoplay playsinline></video></div>
+
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+                "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/",
+                "@mediapipe/tasks-vision": "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.3/+esm"
+            }
+        }
+    </script>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+        import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+        import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+        import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+        import { FilesetResolver, HandLandmarker } from '@mediapipe/tasks-vision';
+
+        // --- Global State ---
+        const STATE = { mode: 'TREE', handData: null, mainGroupRotTarget: { x: 0, y: 0 }, focusedPhoto: null, lastMode: 'TREE' };
+        let audioManager, handLandmarker;
+
+        // --- Audio System ---
+        class AudioManager {
+            constructor(camera) {
+                this.listener = new THREE.AudioListener();
+                camera.add(this.listener);
+                this.bgm = new THREE.Audio(this.listener);
+                this.sfx = new THREE.Audio(this.listener);
+                this.loader = new THREE.AudioLoader();
+            }
+            async init() {
+                const [bgmBuf, sfxBuf] = await Promise.all([
+                    this.loader.loadAsync('https://cdn.pixabay.com/audio/2022/11/22/audio_1170bc560d.mp3'),
+                    this.loader.loadAsync('https://threejs.org/examples/sounds/376737__recreationofanon__ui-confirm-beam.mp3')
+                ]);
+                this.bgm.setBuffer(bgmBuf);
+                this.bgm.setLoop(true);
+                this.bgm.setVolume(0.4);
+                this.sfx.setBuffer(sfxBuf);
+                this.sfx.setVolume(0.6);
+            }
+            playSfx(mode) {
+                if (this.sfx.isPlaying) this.sfx.stop();
+                const detuneMap = { 'FOCUS': 800, 'TREE': 0, 'SCATTER': -600 };
+                this.sfx.setDetune(detuneMap[mode] || 0);
+                this.sfx.play();
+            }
+        }
+
+        // --- Three.js Setup ---
+        const scene = new THREE.Scene();
+        const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+        camera.position.set(0, 2, 50);
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.toneMapping = THREE.ReinhardToneMapping;
+        renderer.toneMappingExposure = 2.2;
+        document.body.appendChild(renderer.domElement);
+
+        const pmrem = new THREE.PMREMGenerator(renderer);
+        scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+
+        const composer = new EffectComposer(renderer);
+        composer.addPass(new RenderPass(scene, camera));
+        composer.addPass(new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 0.45, 0.4, 0.7));
+
+        const mainGroup = new THREE.Group();
+        scene.add(mainGroup);
+
+        // Lights
+        scene.add(new THREE.AmbientLight(0xffffff, 0.6));
+        const spot1 = new THREE.SpotLight(0xd4af37, 1200); spot1.position.set(30, 40, 40); scene.add(spot1);
+        const spot2 = new THREE.SpotLight(0x0044ff, 600); spot2.position.set(-30, 20, -30); scene.add(spot2);
+
+        // --- Particle & Objects ---
+        const particles = [];
+        class Particle {
+            constructor(mesh, type = 'DECOR') {
+                this.mesh = mesh; this.type = type; this.id = Math.random();
+                this.targetPos = new THREE.Vector3();
+                this.rotSpeed = new THREE.Euler(Math.random()*0.02, Math.random()*0.02, Math.random()*0.02);
+            }
+            update(mode) {
+                this.mesh.position.lerp(this.targetPos, 0.06);
+                if (mode === 'SCATTER') {
+                    this.mesh.rotation.x += this.rotSpeed.x; this.mesh.rotation.y += this.rotSpeed.y;
+                }
+                if (mode === 'FOCUS' && this === STATE.focusedPhoto) {
+                    this.targetPos.set(0, 2, 35); this.mesh.scale.lerp(new THREE.Vector3(4.5, 4.5, 4.5), 0.1);
+                } else if (mode === 'FOCUS') {
+                    this.mesh.scale.lerp(new THREE.Vector3(0.1, 0.1, 0.1), 0.1);
+                } else {
+                    const s = this.type === 'PHOTO' ? 1.5 : 1.0;
+                    this.mesh.scale.lerp(new THREE.Vector3(s, s, s), 0.1);
+                }
+            }
+        }
+
+        function createDecorations() {
+            const mats = [
+                new THREE.MeshStandardMaterial({ color: 0xd4af37, metalness: 0.9, roughness: 0.1 }),
+                new THREE.MeshPhysicalMaterial({ color: 0xaa0000, clearcoat: 1 }),
+                new THREE.MeshStandardMaterial({ color: 0x0a4b00 })
+            ];
+            for(let i=0; i<1500; i++) {
+                const geo = Math.random() > 0.5 ? new THREE.BoxGeometry(0.4, 0.4, 0.4) : new THREE.SphereGeometry(0.25, 12, 12);
+                const p = new Particle(new THREE.Mesh(geo, mats[Math.floor(Math.random()*mats.length)]));
+                particles.push(p); mainGroup.add(p.mesh);
+            }
+        }
+
+        function addPhoto(tex) {
+            const g = new THREE.Group();
+            const p = new THREE.Mesh(new THREE.PlaneGeometry(4, 4), new THREE.MeshBasicMaterial({ map: tex, side: 2 }));
+            const f = new THREE.Mesh(new THREE.BoxGeometry(4.2, 4.2, 0.1), new THREE.MeshStandardMaterial({ color: 0xd4af37, metalness: 0.8 }));
+            f.position.z = -0.1; g.add(p, f);
+            const part = new Particle(g, 'PHOTO');
+            particles.push(part); mainGroup.add(g);
+        }
+
+        // --- Interaction & CV ---
+        async function initCV() {
+            const vision = await FilesetResolver.forVisionTasks("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.3/wasm");
+            handLandmarker = await HandLandmarker.createFromOptions(vision, {
+                baseOptions: { modelAssetPath: `https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task`, delegate: "GPU" },
+                runningMode: "VIDEO", numHands: 1
+            });
+            const stream = await navigator.mediaDevices.getUserMedia({ video: true });
+            const v = document.getElementById('webcam'); v.srcObject = stream;
+            v.addEventListener('loadeddata', predict);
+        }
+
+        async function predict() {
+            const results = await handLandmarker.detectForVideo(document.getElementById('webcam'), performance.now());
+            if (results.landmarks?.length > 0) {
+                const lm = results.landmarks[0];
+                STATE.mainGroupRotTarget.y = (lm[9].x - 0.5) * 2;
+                STATE.mainGroupRotTarget.x = (lm[9].y - 0.5) * 2;
+                const dist = (a, b) => Math.hypot(lm[a].x - lm[b].x, lm[a].y - lm[b].y);
+                const pinch = dist(4, 8) < 0.05;
+                const avg = [8,12,16,20].reduce((s, i) => s + dist(i, 0), 0) / 4;
+                
+                let nextMode = STATE.mode;
+                if (pinch) nextMode = 'FOCUS';
+                else if (avg < 0.25) nextMode = 'TREE';
+                else if (avg > 0.4) nextMode = 'SCATTER';
+
+                if (nextMode !== STATE.mode) {
+                    if (nextMode === 'FOCUS') {
+                        const photos = particles.filter(p => p.type === 'PHOTO');
+                        STATE.focusedPhoto = photos[Math.floor(Math.random()*photos.length)];
+                    }
+                    STATE.mode = nextMode;
+                    audioManager.playSfx(nextMode);
+                }
+            }
+            requestAnimationFrame(predict);
+        }
+
+        // --- Loops ---
+        function updateLayout() {
+            const time = Date.now() * 0.001;
+            particles.forEach((p, i) => {
+                if (STATE.mode === 'TREE') {
+                    const t = i / 1500;
+                    if (i < 1500) {
+                        const r = 15 * (1 - t), a = t * Math.PI * 50;
+                        p.targetPos.set(Math.cos(a)*r, t*30-15, Math.sin(a)*r);
+                    }
+                } else if (STATE.mode === 'SCATTER' || (STATE.mode === 'FOCUS' && p !== STATE.focusedPhoto)) {
+                    const a = p.id * Math.PI * 2;
+                    const r = 10 + Math.sin(time * 0.2 + p.id) * 15;
+                    p.targetPos.set(Math.cos(a + time*0.1)*r, Math.sin(a*0.5)*r, Math.sin(a + time*0.1)*r);
+                }
+            });
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            updateLayout();
+            particles.forEach(p => p.update(STATE.mode));
+            mainGroup.rotation.y = THREE.MathUtils.lerp(mainGroup.rotation.y, STATE.mainGroupRotTarget.y, 0.05);
+            mainGroup.rotation.x = THREE.MathUtils.lerp(mainGroup.rotation.x, STATE.mainGroupRotTarget.x, 0.05);
+            composer.render();
+        }
+
+        // --- Init ---
+        window.addEventListener('keydown', e => e.key.toLowerCase()==='h' && document.getElementById('ui').classList.toggle('ui-hidden'));
+        document.getElementById('file-input').onchange = e => {
+            const r = new FileReader();
+            r.onload = ev => new THREE.TextureLoader().load(ev.target.result, t => { t.colorSpace = THREE.SRGBColorSpace; addPhoto(t); });
+            r.readAsDataURL(e.target.files[0]);
+        };
+
+        (async () => {
+            createDecorations();
+            const canvas = document.createElement('canvas'); canvas.width=512; canvas.height=512;
+            const ctx = canvas.getContext('2d'); ctx.fillStyle='#111'; ctx.fillRect(0,0,512,512);
+            ctx.fillStyle='#d4af37'; ctx.font='40px Cinzel'; ctx.textAlign='center'; ctx.fillText('JOYEUX NOEL', 256, 256);
+            addPhoto(new THREE.CanvasTexture(canvas));
+
+            audioManager = new AudioManager(camera);
+            await Promise.all([initCV(), audioManager.init()]);
+
+            document.getElementById('spinner').style.display = 'none';
+            document.getElementById('loader-status').innerText = 'READY FOR MAGIC';
+            const btn = document.getElementById('start-btn');
+            btn.style.display = 'block';
+            btn.onclick = () => {
+                audioManager.bgm.play();
+                document.getElementById('loader').style.opacity = '0';
+                setTimeout(() => document.getElementById('loader').remove(), 1000);
+                animate();
+            };
+        })();
+
+        window.onresize = () => {
+            camera.aspect = window.innerWidth / window.innerHeight; camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight); composer.setSize(window.innerWidth, window.innerHeight);
+        };
+    </script>
+</body>
+</html>
